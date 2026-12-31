@@ -97,6 +97,7 @@ class WorkflowAppTests(unittest.TestCase):
             patch.dict(sys.modules, {"webview": webview}),
             patch("src.desktop.verify_assets"),
             patch("src.desktop.data_directory", return_value=self.root),
+            patch("src.desktop.logging.basicConfig"),
             patch("src.desktop.create_app"),
             patch("src.desktop.start_scheduler", return_value=(Mock(), Mock())),
             patch("src.desktop.LocalService", return_value=service),
