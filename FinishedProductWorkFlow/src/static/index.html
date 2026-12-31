@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finished Product Samples Work Flow</title>
+<link rel="icon" href="/static/icon.ico">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div id="bg-layer"></div>
+
+<!-- ================= LOGIN ================= -->
+<div id="loginScreen" class="login-screen hidden">
+  <div class="login-card">
+    <div class="login-brand">
+      <img id="loginLogo" class="login-logo" src="/api/branding/logo" alt="logo">
+      <h1 id="loginAppName">Finished Product Samples Work Flow</h1>
+      <div class="login-sub">Quality Control &middot; Sample Flow Management</div>
+    </div>
+    <form id="loginForm" autocomplete="off">
+      <div class="field">
+        <label>Username</label>
+        <input id="loginUser" autocomplete="username" required>
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input id="loginPass" type="password" autocomplete="current-password" required>
+      </div>
+      <button class="btn primary big full" type="submit" id="loginBtn">Sign In</button>
+      <div id="loginError" class="login-error"></div>
+    </form>
+    <div class="login-hint">Each open window is an independent user session. Sign in with your own account.</div>
+    <div class="login-copyright" id="loginCopyright">© Abdo</div>
+    <div class="login-version" id="loginVersion"></div>
+  </div>
+</div>
+
+<!-- ================= APP SHELL ================= -->
+<div id="appShell" class="app-shell hidden">
+  <header class="topbar">
+    <div class="brand">
+      <img id="appLogo" class="app-logo" src="/api/branding/logo" alt="logo">
+      <div class="brand-text">
+        <div id="appName" class="app-name">Finished Product Samples Work Flow</div>
+        <div class="app-tag">QC Sample Flow Management &middot; <span id="appCopyright">© Abdo</span></div>
+      </div>
+    </div>
+    <nav class="tabs" id="navTabs"></nav>
+    <div class="top-right">
+      <span class="live-pill" id="livePill" title="Live auto-refresh of samples, history and chat"><span class="live-dot"></span><span id="liveText">Live</span></span>
+      <div class="user-chip" id="userChip" title="Signed in user">
+        <span class="avatar" id="userAvatar"></span>
+        <span class="user-meta"><span id="userName"></span><small id="userRole"></small></span>
+      </div>
+      <button class="btn ghost small" id="logoutBtn" title="Sign out">Logout</button>
+    </div>
+  </header>
+
+  <main id="views">
+    <!-- ===== SAMPLES ===== -->
+    <section id="view-samples" class="view active">
+      <div class="samples-layout dock-right" id="samplesLayout">
+        <div class="samples-main">
+          <div class="card toolbar">
+            <div class="toolbar-row">
+              <div class="search-box">
+                <span class="search-ico">&#128269;</span>
+                <input id="fQ" placeholder="Search product, batch, stage, status, comment, analyst...">
+              </div>
+              <label class="mini-field" title="Received date from"><span>From</span><input type="date" id="fFrom"></label>
+              <label class="mini-field" title="Received date to"><span>To</span><input type="date" id="fTo"></label>
+              <select id="fStage" title="Filter by stage"><option value="">All stages</option></select>
+              <select id="fType" title="Filter by sample type"><option value="">All types</option></select>
+              <select id="fAssignee" title="Filter by analyst"><option value="">All analysts</option></select>
+              <button class="btn ghost" id="fClear" title="Clear all filters">Clear</button>
+              <span class="spacer"></span>
+              <button class="btn ghost" id="fRefresh" title="Refresh now">&#10227; Refresh</button>
+            </div>
+            <div class="status-filter" id="statusFilter"></div>
+          </div>
+
+          <div class="card actions-bar" id="actionsBar">
+            <button class="btn primary" id="btnRegister">&#43; Register Samples</button>
+            <div class="bulk-group" id="bulkGroup">
+              <span class="sel-count" id="selCount">0 selected</span>
+              <button class="btn small" data-bulk="edit" title="Bulk edit selected samples">Edit</button>
+              <button class="btn small" data-bulk="status" title="Change status of selected samples">Status</button>
+              <button class="btn small" data-bulk="assign" title="Assign selected samples to an analyst">Assign</button>
+              <button class="btn small" data-bulk="comment" title="Add comment to selected samples">Comment</button>
+              <button class="btn small danger" data-bulk="delete" title="Move selected samples to Recycle Bin">Delete</button>
+            </div>
+            <span class="spacer"></span>
+            <button class="btn" id="btnColumns" title="Choose which columns are shown">&#9638; Columns</button>
+            <button class="btn accent" id="btnExportViewed" title="Export the currently viewed (filtered) samples as PDF">&#8681; Export Viewed PDF</button>
+            <button class="btn accent" id="btnExportSelected" title="Export only the selected samples as PDF">&#8681; Export Selected PDF</button>
+          </div>
+
+          <div class="card table-card" id="tableCard">
+            <div class="table-scroll" id="tableScroll">
+              <table id="sampleTable">
+                <thead></thead>
+                <tbody></tbody>
+              </table>
+              <div class="table-empty hidden" id="tableEmpty">No samples match the current filters.</div>
+            </div>
+            <div class="table-footer">
+              <span id="tableInfo"></span>
+              <span class="spacer"></span>
+              <div class="pager" id="samplesPager">
+                <button class="btn small" id="pgFirst" type="button" title="First page">&#171; First</button>
+                <button class="btn small" id="pgPrev" type="button" title="Previous page">&#8249; Prev</button>
+                <span id="pgInfo" class="pg-info">Page 1 of 1</span>
+                <button class="btn small" id="pgNext" type="button" title="Next page">Next &#8250;</button>
+                <button class="btn small" id="pgLast" type="button" title="Last page">Last &#187;</button>
+              </div>
+              <span id="lastUpdated">Not updated yet</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="splitter" id="detailSplitter" title="Drag to resize the details panel"></div>
+
+        <aside class="card detail-card" id="detailPanel">
+          <div class="detail-head">
+            <div class="detail-title" id="detailTitle">Sample Details</div>
+            <div class="detail-dock">
+              <button class="icon-btn" id="dockRight" title="Dock panel on the right">&#8677;</button>
+              <button class="icon-btn" id="dockBottom" title="Dock panel at the bottom">&#8681;</button>
+              <button class="icon-btn" id="collapseDetail" title="Collapse panel">&#10005;</button>
+            </div>
+          </div>
+          <div class="detail-body" id="detailBody">
+            <div class="empty-state">Click a sample row to view its details, files, comments and history.<br><br>Tip: drag across rows (or use the checkboxes) to select many samples.</div>
+          </div>
+        </aside>
+      </div>
+      <button id="reopenDetail" class="btn primary hidden" type="button" title="Show the details panel again">&#8676; Show Details Panel</button>
+    </section>
+
+    <!-- ===== CHAT ===== -->
+    <section id="view-chat" class="view">
+      <div class="toolbar-row audit-admin-bar hidden" id="chatAdminBar">
+        <label id="chatToggleWrap" class="audit-toggle hidden" title="Turn chat on or off for everyone (administrator only)">
+          <input type="checkbox" id="chatToggle"> <span>Chat enabled</span>
+        </label>
+        <span id="chatState" class="audit-state"></span>
+      </div>
+      <div id="chatOffBanner" class="hint-box hidden">
+        <b>Chat is turned off</b> by the administrator. Nobody can open chats or send messages until chat is enabled again. Existing messages are kept and will reappear when chat is turned back on.
+      </div>
+      <div class="chat-layout">
+        <div class="card chat-convs">
+          <div class="card-title">Conversations</div>
+          <div id="chatConvs" class="chat-conv-list"></div>
+        </div>
+        <div class="card chat-main">
+          <div class="chat-head"><div id="chatHeader" class="chat-header-name">General</div><div class="chat-header-sub" id="chatHeaderSub"></div></div>
+          <div id="chatMsgs" class="chat-msgs"></div>
+          <div class="chat-input-row">
+            <textarea id="chatInput" rows="1" placeholder="Type a message and press Enter..."></textarea>
+            <button class="btn primary" id="chatSend">Send</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== REPORTS ===== -->
+    <section id="view-reports" class="view">
+      <div class="reports-layout">
+        <div class="card reports-side">
+          <div class="card-title">Report Templates</div>
+          <div id="templateList" class="template-list"></div>
+          <div class="template-actions">
+            <button class="btn primary" id="btnNewTemplate">&#43; New Template</button>
+            <button class="btn" id="btnDuplicateTemplate">Duplicate</button>
+            <button class="btn danger" id="btnDeleteTemplate">Delete</button>
+          </div>
+          <div class="hint-box">The report designer lets you create specialised PDF reports. You can also export the <b>currently viewed</b> or <b>selected</b> samples directly from the Samples tab using any saved template.</div>
+        </div>
+        <div class="card reports-main">
+          <div class="card-title">Report Designer <span class="muted" id="designerState"></span></div>
+          <div id="reportDesigner"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== AUDIT ===== -->
+    <section id="view-audit" class="view">
+      <div class="card audit-card">
+        <div class="toolbar-row audit-filters">
+          <div class="search-box"><span class="search-ico">&#128269;</span><input id="auditQ" placeholder="Search summary, user, field, action..."></div>
+          <select id="auditAction"><option value="">All actions</option></select>
+          <input type="date" id="auditFrom" title="From date">
+          <input type="date" id="auditTo" title="To date">
+          <button class="btn ghost" id="auditClear">Clear</button>
+          <span class="spacer"></span>
+          <span id="auditInfo" class="muted"></span>
+        </div>
+        <div class="toolbar-row audit-admin-bar hidden" id="auditAdminBar">
+          <label id="auditToggleWrap" class="audit-toggle hidden" title="Turn recording of the audit trail on or off (administrator only)">
+            <input type="checkbox" id="auditToggle"> <span>Audit trail recording</span>
+          </label>
+          <span id="auditState" class="audit-state"></span>
+          <span class="spacer"></span>
+          <button class="btn danger hidden" id="auditPurge" type="button">Clear Audit Trail</button>
+        </div>
+        <div id="auditOffBanner" class="hint-box hidden">
+          <b>Audit trail is turned off</b> by the administrator. New actions are not being recorded; existing entries stay visible until they are cleared.
+        </div>
+        <div class="table-scroll audit-scroll">
+          <table id="auditTable">
+            <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Entity</th><th>Summary</th><th>Field</th><th>Old Value</th><th>New Value</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <button class="btn small" id="auditPrev">&#8592; Previous</button>
+          <span id="auditPage" class="muted">Page 1 of 1</span>
+          <button class="btn small" id="auditNext">Next &#8594;</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== RECYCLE BIN ===== -->
+    <section id="view-recycle" class="view">
+      <div class="card audit-card">
+        <div class="actions-bar-inner">
+          <div class="recycle-title">Deleted samples are kept here with their complete history. You can restore them or delete them permanently.</div>
+          <span class="spacer"></span>
+          <button class="btn danger" id="btnEmptyRecycle">Empty Recycle Bin</button>
+          <button class="btn ghost" id="btnRecycleRefresh">&#10227; Refresh</button>
+        </div>
+        <div class="table-scroll audit-scroll">
+          <table id="recycleTable">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+          <div class="table-empty hidden" id="recycleEmpty">The Recycle Bin is empty.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== EXCEL SHEET VALIDATION ===== -->
+    <section id="view-validation" class="view">
+      <div class="val-layout">
+        <div class="card val-side">
+          <div class="card-title">Validation Products <span class="muted val-count" id="valCount"></span></div>
+          <div class="search-box">
+            <span class="search-ico">&#128269;</span>
+            <input id="valQ" placeholder="Search product name...">
+          </div>
+          <div class="val-side-actions">
+            <button class="btn primary" id="valAddProduct" type="button">&#43; Register Product</button>
+            <button class="btn ghost" id="valRefresh" type="button" title="Refresh now">&#10227; Refresh</button>
+          </div>
+          <div id="valProductList" class="val-list"></div>
+        </div>
+        <div class="card val-main">
+          <div id="valDetail" class="val-detail"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== ADMIN ===== -->
+    <section id="view-admin" class="view">
+      <div class="admin-layout">
+        <div class="admin-subtabs" id="adminSubtabs"></div>
+        <div class="admin-body" id="adminBody"></div>
+      </div>
+    </section>
+
+    <!-- ===== HELP ===== -->
+    <section id="view-help" class="view">
+      <div class="card help-card">
+        <div class="toolbar-row">
+          <div class="card-title" style="margin:0">Help &amp; User Guide</div>
+          <span class="spacer"></span>
+          <div class="search-box"><span class="search-ico">&#128269;</span><input id="helpSearch" placeholder="Search help topics..."></div>
+        </div>
+        <div id="helpBody" class="help-body"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toasts"></div>
+<div id="modalRoot"></div>
+<input type="file" id="hiddenFileInput" class="hidden">
+
+<script src="/static/app.js"></script>
+<script src="/static/app_views.js"></script>
+<script src="/static/app_admin.js"></script>
+<script src="/static/app_validation.js"></script>
+</body>
+</html>
