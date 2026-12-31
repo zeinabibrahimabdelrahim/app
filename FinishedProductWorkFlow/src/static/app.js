@@ -523,18 +523,19 @@ function switchView(id) {
 let pollTimer = null;
 let pollFails = 0;
 let liveWakeBound = false;
-let lastPollOkAt = 0;
+let lastServiceResponseAt = 0;
 let lastPollReloadAt = 0;
 
 const POLL_TIMEOUT_MS = 12000;       // a poll may take this long before it counts as failed
-const POLL_OFFLINE_FAILS = 3;        // consecutive failed polls before the pill turns Offline
-const POLL_RELOAD_AFTER_MS = 35000;  // no contact for this long: reload the window quietly (stays signed in)
+const HEALTH_TIMEOUT_MS = 2000;
+const POLL_OFFLINE_FAILS = 3;        // consecutive failures to reach both the poll and service health
+const POLL_RELOAD_AFTER_MS = 35000;  // no service contact for this long: reload quietly (stays signed in)
 const POLL_RELOAD_COOLDOWN_MS = 60000;
 
 function startPolling() {
   stopPolling();
   pollFails = 0;
-  lastPollOkAt = Date.now();
+  lastServiceResponseAt = Date.now();
   try { lastPollReloadAt = Number(sessionStorage.getItem('fpwf_poll_reload') || 0) || 0; } catch (e) { lastPollReloadAt = 0; }
   if (!liveWakeBound) {
     liveWakeBound = true;
@@ -559,12 +560,30 @@ function schedulePoll(delay) {
   pollTimer = setTimeout(pollOnce, delay);
 }
 
-function setLive(ok) {
+function setLive(state) {
   const pill = $('#livePill');
   if (!pill) return;
-  pill.classList.toggle('offline', !ok);
+  const status = state === true ? 'live' : (state === false ? 'offline' : state);
+  pill.classList.toggle('offline', status === 'offline');
+  pill.classList.toggle('busy', status === 'busy');
   const txt = $('#liveText');
-  if (txt) txt.textContent = ok ? 'Live' : 'Offline';
+  if (txt) txt.textContent = status === 'busy' ? 'Retrying' : (status === 'live' ? 'Live' : 'Offline');
+  pill.title = status === 'busy'
+    ? 'The service is reachable; data refresh is retrying.'
+    : (status === 'live' ? 'Live auto-refresh of samples, history and chat' : 'The service cannot be reached; reconnecting automatically.');
+}
+
+async function serviceResponds() {
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), HEALTH_TIMEOUT_MS) : null;
+  try {
+    await fetch('/api/health', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+    return true;
+  } catch (e) {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function pollOnce() {
@@ -580,13 +599,20 @@ async function pollOnce() {
       r = await api('/api/poll?after_chat_id=' + q, { timeoutMs: POLL_TIMEOUT_MS });
     } catch (e) {
       if (S.token) {
+        const reachable = !!e.httpStatus || await serviceResponds();
+        if (reachable) {
+          pollFails = 0;
+          lastServiceResponseAt = Date.now();
+          setLive('busy');
+          schedulePoll(3000);
+          return;
+        }
         pollFails += 1;
-        // Short stalls (for example while another window is starting) are retried at once;
-        // only repeated failures over several seconds show Offline.
+        // A failed data poll only shows Offline if the independent service health check
+        // also fails, so a busy database is not mistaken for a dead local service.
         if (pollFails >= POLL_OFFLINE_FAILS) setLive(false);
-        if (!e.httpStatus && Date.now() - lastPollOkAt >= POLL_RELOAD_AFTER_MS && Date.now() - lastPollReloadAt >= POLL_RELOAD_COOLDOWN_MS) {
-          // Only a lost connection triggers the quiet self-reload; an HTTP error means the
-          // service is still there (for example briefly busy) and polling simply continues.
+        if (Date.now() - lastServiceResponseAt >= POLL_RELOAD_AFTER_MS && Date.now() - lastPollReloadAt >= POLL_RELOAD_COOLDOWN_MS) {
+          // Only sustained loss of contact with the service triggers a quiet self-reload.
           lastPollReloadAt = Date.now();
           try { sessionStorage.setItem('fpwf_poll_reload', String(lastPollReloadAt)); } catch (e2) { /* ignore */ }
           // The window reloads itself to rebuild its connection; the sign-in is kept.
@@ -599,7 +625,7 @@ async function pollOnce() {
       return;
     }
     pollFails = 0;
-    lastPollOkAt = Date.now();
+    lastServiceResponseAt = Date.now();
     setLive(true);
     try {
       applyPollPayload(r);

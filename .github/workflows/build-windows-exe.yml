@@ -39,8 +39,23 @@ jobs:
       - name: Run reliability tests
         run: python -m unittest discover -s tests -p test_runtime_reliability.py
 
+      - name: Check application JavaScript syntax
+        run: node --check src/static/app.js
+
+      - name: Check view JavaScript syntax
+        run: node --check src/static/app_views.js
+
+      - name: Test live polling status recovery
+        run: node tests/test_live_polling.js
+
       - name: Build standalone executable
         run: python tools/rebuild.py
+
+      - name: Smoke-test executable with three shared-database services
+        run: python tests/built_exe_smoke.py
+
+      - name: Smoke-test executable with three shared-database services
+        run: python tests/built_exe_smoke.py
 
       - name: Verify executable
         shell: pwsh
