@@ -26,7 +26,7 @@ The first launch creates a separate data directory:
 
 The database, uploads, backups and diagnostic log are stored there, not beside the executable. The first sign-in is `admin` / `admin123`; change the password immediately. New accounts are required to change their temporary password at first sign-in. Individual uploads and restore archives are limited to 512 MB.
 
-The app and its service run locally and do not require internet access. They are available only while the host computer is on and the app is running; live refresh synchronizes open desktop sessions, it does not provide cloud hosting.
+The app and its service run locally and do not require internet access. They are available only while the host computer is on and the app is running; live refresh synchronizes open desktop sessions, it does not provide cloud hosting. The desktop uses PyWebView's default private mode, avoiding version-specific window arguments.
 
 ## Build on Windows
 
