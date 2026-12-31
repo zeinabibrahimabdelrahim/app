@@ -136,7 +136,6 @@ def main():
             background_color="#f4f7fb",
             text_select=True,
             confirm_close=True,
-            private_mode=True,
         )
 
         def on_closed():
@@ -148,7 +147,11 @@ def main():
                 logging.exception("Failed to close local service")
 
         window.events.closed += on_closed
-        webview.start(debug=os.environ.get("FPWS_DEBUG") == "1", http_server=False)
+        webview.start(
+            debug=os.environ.get("FPWS_DEBUG") == "1",
+            http_server=False,
+            private_mode=True,
+        )
     except ImportError:
         logging.exception("PyWebView is not installed")
         webbrowser.open(url)

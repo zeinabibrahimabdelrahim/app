@@ -1,16 +1,19 @@
 import io
 import json
 import shutil
+import sys
 import tempfile
 import time
 import urllib.request
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from src.api import create_app
 from src.database import connect, transaction, utc_now
-from src.desktop import LocalService
+from src.desktop import LocalService, main as desktop_main
 from src.protection import verify_assets
 
 
@@ -78,6 +81,32 @@ class WorkflowAppTests(unittest.TestCase):
         self.assertIn("@media (max-width: 900px)", styles)
         self.assertIn("min-height: 42px", styles)
         self.assertIn("flex: 0 0 24px", styles)
+
+    def test_desktop_passes_private_mode_to_webview_start(self):
+        class ClosedEvent:
+            def __iadd__(self, callback):
+                return self
+
+        window = SimpleNamespace(events=SimpleNamespace(closed=ClosedEvent()))
+        webview = SimpleNamespace(
+            create_window=Mock(return_value=window),
+            start=Mock(),
+        )
+        service = Mock(port=45678)
+        with (
+            patch.dict(sys.modules, {"webview": webview}),
+            patch("src.desktop.verify_assets"),
+            patch("src.desktop.data_directory", return_value=self.root),
+            patch("src.desktop.create_app"),
+            patch("src.desktop.start_scheduler", return_value=(Mock(), Mock())),
+            patch("src.desktop.LocalService", return_value=service),
+        ):
+            desktop_main()
+
+        self.assertNotIn("private_mode", webview.create_window.call_args.kwargs)
+        webview.start.assert_called_once_with(
+            debug=False, http_server=False, private_mode=True,
+        )
 
     def test_batch_range_registration_and_duplicate_protection(self):
         response = self.client.post("/api/samples", headers=self.headers, json={
