@@ -5,7 +5,8 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../src/static/app.js'), 'utf8');
 const start = source.indexOf('/* ---------- live polling ---------- */');
-const end = source.indexOf('/* =====================================================================\n   SAMPLES VIEW', start);
+const samplesHeading = source.indexOf('SAMPLES VIEW', start);
+const end = samplesHeading < 0 ? -1 : source.lastIndexOf('/*', samplesHeading);
 assert(start >= 0 && end > start, 'live polling code must be present');
 const pollingCode = source.slice(start, end);
 

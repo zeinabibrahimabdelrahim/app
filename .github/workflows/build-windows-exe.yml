@@ -54,9 +54,6 @@ jobs:
       - name: Smoke-test executable with three shared-database services
         run: python tests/built_exe_smoke.py
 
-      - name: Smoke-test executable with three shared-database services
-        run: python tests/built_exe_smoke.py
-
       - name: Verify executable
         shell: pwsh
         run: |
