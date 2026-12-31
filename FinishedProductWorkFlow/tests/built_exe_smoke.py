@@ -33,14 +33,24 @@ def wait_for_port(port_file, process, data_dir, timeout=90):
             break
         try:
             info = json.loads(port_file.read_text(encoding="utf-8"))
-            if int(info.get("pid") or 0) == process.pid and int(info.get("port") or 0) > 0:
-                return int(info["port"])
+            service_pid = int(info.get("pid") or 0)
+            port = int(info.get("port") or 0)
+            if service_pid > 0 and port > 0:
+                print(
+                    f"Launcher PID {process.pid} published service PID {service_pid} on port {port}",
+                    flush=True,
+                )
+                return port
         except (OSError, ValueError, json.JSONDecodeError):
             pass
         time.sleep(0.1)
     log = data_dir / "fpwf_error.log"
     details = log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.exists() else ""
-    raise RuntimeError(f"Background service failed to start (exit={process.poll()}):\n{details}")
+    port_details = port_file.read_text(encoding="utf-8", errors="replace") if port_file.exists() else "<missing>"
+    raise RuntimeError(
+        f"Background service failed to start (launcher PID={process.pid}, exit={process.poll()}, "
+        f"port file={port_details}):\n{details}"
+    )
 
 
 def health(port):

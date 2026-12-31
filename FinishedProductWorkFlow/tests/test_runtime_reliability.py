@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +15,19 @@ import main
 
 
 class RuntimeReliabilityTests(unittest.TestCase):
+    def test_wait_for_port_accepts_pyinstaller_child_pid(self):
+        class LauncherProcess:
+            pid = 1234
+
+            def poll(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            port_file = os.path.join(temp_dir, "runtime.port")
+            with open(port_file, "w", encoding="utf-8") as file:
+                json.dump({"pid": 5678, "port": 43210}, file)
+            self.assertEqual(main._wait_for_port(port_file, LauncherProcess(), temp_dir), 43210)
+
     def test_concurrent_sessions_commit_all_database_writes(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = os.path.join(temp_dir, "test.db")

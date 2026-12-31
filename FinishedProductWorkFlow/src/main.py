@@ -377,7 +377,11 @@ def _wait_for_port(port_file, proc, data_dir, timeout=45):
         try:
             with open(port_file, "r", encoding="utf-8") as fh:
                 info = json.loads(fh.read() or "{}")
-            if int(info.get("pid") or 0) == proc.pid and int(info.get("port") or 0) > 0:
+            # A PyInstaller one-file launch has a bootloader parent and a Python
+            # child, so the service PID in the port file can differ from Popen.pid.
+            # This per-window file is removed before each launch; readiness is
+            # confirmed separately by _wait_until_ready on the published port.
+            if int(info.get("pid") or 0) > 0 and int(info.get("port") or 0) > 0:
                 return int(info["port"])
         except Exception:
             pass
@@ -439,13 +443,17 @@ def _run_server(args, data_dir, moved_from):
     server = waitress.create_server(app, host="127.0.0.1", port=args.port or 0, threads=24)
     port = getattr(server, "effective_port", None) or args.port
     if args.port_file:
+        tmp_file = args.port_file + ".tmp"
         try:
-            tmp_file = args.port_file + ".tmp"
             with open(tmp_file, "w", encoding="utf-8") as fh:
                 json.dump({"pid": os.getpid(), "port": int(port)}, fh)
             os.replace(tmp_file, args.port_file)
         except Exception:
-            pass
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
+            raise
     threading.Thread(target=server.run, daemon=True).start()
     _mark("server:listening")
     url = f"http://127.0.0.1:{port}/"
