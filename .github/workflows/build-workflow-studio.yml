@@ -1,0 +1,50 @@
+name: Build Workflow Studio for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - copilot/fresh-workflow-app-*
+    paths:
+      - FinishedProductWorkflowStudio/**
+      - .github/workflows/build-workflow-studio.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: FinishedProductWorkflowStudio/requirements.txt
+
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r FinishedProductWorkflowStudio/requirements.txt
+
+      - name: Run application tests
+        working-directory: FinishedProductWorkflowStudio
+        run: python -m unittest discover -s tests -v
+
+      - name: Build standalone application
+        working-directory: FinishedProductWorkflowStudio
+        run: python tools/build.py
+
+      - name: Smoke-test packaged executable
+        working-directory: FinishedProductWorkflowStudio
+        run: .\dist\FinishedProductWorkflowStudio.exe --smoke-test
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: FinishedProductWorkflowStudio-windows-x64
+          path: FinishedProductWorkflowStudio/dist/FinishedProductWorkflowStudio.exe
+          if-no-files-found: error
+          retention-days: 30

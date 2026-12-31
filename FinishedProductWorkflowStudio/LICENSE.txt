@@ -1,0 +1,9 @@
+Copyright © Abdo. All rights reserved.
+
+Finished Product Workflow Studio and its source code are proprietary and confidential.
+No permission is granted to use, copy, modify, publish, distribute, sublicense, or
+sell this software except as expressly authorized in writing by the copyright owner.
+
+This notice does not make technical guarantees about preventing modification of a
+copy of the software. Access to the source repository must be controlled separately
+through private repository and account permissions.
