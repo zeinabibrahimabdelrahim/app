@@ -182,8 +182,27 @@ def _stop_server(state):
     if proc is None:
         return
     if proc.poll() is None:
+        if os.name == "nt":
+            # A PyInstaller one-file executable runs its Python service in a child
+            # process; terminating only Popen's bootloader can orphan that service.
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except Exception:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
         try:
-            proc.terminate()
             proc.wait(timeout=5)
         except Exception:
             try:

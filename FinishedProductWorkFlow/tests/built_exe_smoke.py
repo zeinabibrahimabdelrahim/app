@@ -77,7 +77,17 @@ def login_and_poll(port):
 def stop_processes(processes):
     for process in processes:
         if process.poll() is None:
-            process.terminate()
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+            if process.poll() is None:
+                process.terminate()
     for process in processes:
         try:
             process.wait(timeout=10)
