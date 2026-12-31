@@ -46,7 +46,7 @@ class WorkflowAppTests(unittest.TestCase):
 
     def test_version_copyright_and_health_are_available(self):
         about = self.client.get("/api/about").get_json()
-        self.assertEqual(about["version"], "2.0.0")
+        self.assertEqual(about["version"], "2.0.1")
         self.assertIn("Abdo", about["copyright"])
         self.assertEqual(self.client.get("/api/health").status_code, 200)
 
@@ -82,7 +82,7 @@ class WorkflowAppTests(unittest.TestCase):
         self.assertIn("min-height: 42px", styles)
         self.assertIn("flex: 0 0 24px", styles)
 
-    def test_desktop_passes_private_mode_to_webview_start(self):
+    def test_desktop_uses_pywebview_private_default_without_private_mode_kwargs(self):
         class ClosedEvent:
             def __iadd__(self, callback):
                 return self
@@ -105,9 +105,8 @@ class WorkflowAppTests(unittest.TestCase):
             desktop_main()
 
         self.assertNotIn("private_mode", webview.create_window.call_args.kwargs)
-        webview.start.assert_called_once_with(
-            debug=False, http_server=False, private_mode=True,
-        )
+        self.assertNotIn("private_mode", webview.start.call_args.kwargs)
+        webview.start.assert_called_once_with(debug=False, http_server=False)
 
     def test_batch_range_registration_and_duplicate_protection(self):
         response = self.client.post("/api/samples", headers=self.headers, json={

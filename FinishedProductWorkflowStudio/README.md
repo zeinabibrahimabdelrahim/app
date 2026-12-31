@@ -1,6 +1,6 @@
 # Finished Product Workflow Studio
 
-**Version 2.0.0** · © Abdo - All rights reserved.
+**Version 2.0.1** · © Abdo - All rights reserved.
 
 Finished Product Workflow Studio is a standalone Windows desktop application for coordinating finished-product samples between Receiving and Quality Control. It is a new project with its own database and upload folders; it does not read or modify the existing `FinishedProductWorkFlow` app or its data.
 
@@ -40,13 +40,13 @@ python tools/seal.py
 python tools/build.py
 ```
 
-The single-file executable is created at `dist\FinishedProductWorkflowStudio.exe`. The Windows build workflow runs the tests, packages the app, smoke-tests the packaged executable and publishes the executable as the `FinishedProductWorkflowStudio-windows-x64` Actions artifact.
+The single-file executable is created at `dist\FinishedProductWorkflowStudio-2.0.1.exe`. The Windows build workflow runs the tests, packages the app, smoke-tests the packaged executable and publishes the executable as the `FinishedProductWorkflowStudio-2.0.1-windows-x64` Actions artifact.
 
 After changing `src\static\`, run `python tools\seal.py` before a development launch or build. The app verifies the sealed UI assets at startup. This check is a tamper deterrent, not cryptographic source protection.
 
 ## Proprietary source and ownership
 
-This is **not open-source software**. The project includes `LICENSE.txt` and the executable displays © Abdo and version 2.0.0, including in its Windows file properties and generated PDF reports. Keep the GitHub repository private and grant write access only to the project owner and people the owner authorizes.
+This is **not open-source software**. The project includes `LICENSE.txt` and the executable displays © Abdo and version 2.0.1, including in its Windows file properties and generated PDF reports. Keep the GitHub repository private and grant write access only to the project owner and people the owner authorizes.
 
 Repository permissions are the actual control over who can edit the source. A program cannot technically prevent someone who already has a copy of its source or executable from altering that copy; the UI integrity manifest only detects casual changes to bundled UI assets.
 
