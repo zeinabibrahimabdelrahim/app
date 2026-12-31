@@ -301,7 +301,7 @@ class WorkflowAppTests(unittest.TestCase):
         self.assertEqual(listing["total"], 32)
         self.assertGreater(self.client.get("/api/poll", headers=self.headers).get_json()["revision"], 0)
 
-    def test_five_local_services_share_live_data_and_revisions(self):
+    def test_six_local_services_share_live_data_and_revisions(self):
         services = []
         def request_json(service, path, payload=None, token=None):
             headers = {"Content-Type": "application/json"} if payload is not None else {}
@@ -316,8 +316,8 @@ class WorkflowAppTests(unittest.TestCase):
                 return json.loads(response.read())
 
         try:
-            services.extend(LocalService(self.app) for _ in range(5))
-            self.assertEqual(len({service.port for service in services}), 5)
+            services.extend(LocalService(self.app) for _ in range(6))
+            self.assertEqual(len({service.port for service in services}), 6)
             for service in services:
                 with urllib.request.urlopen(f"http://127.0.0.1:{service.port}/api/health", timeout=3) as response:
                     self.assertEqual(response.status, 200)
@@ -340,13 +340,13 @@ class WorkflowAppTests(unittest.TestCase):
                 }, tokens[number])
                 return result["created"]
 
-            with ThreadPoolExecutor(max_workers=5) as pool:
-                self.assertEqual(list(pool.map(register, range(5))), [1] * 5)
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                self.assertEqual(list(pool.map(register, range(6))), [1] * 6)
             for service, token, initial in zip(services, tokens, initial_revisions):
                 latest = request_json(service, "/api/poll", token=token)
                 self.assertGreater(latest["revision"], initial)
                 dashboard = request_json(service, "/api/dashboard", token=token)
-                self.assertEqual(dashboard["total"], 5)
+                self.assertEqual(dashboard["total"], 6)
         finally:
             for service in services:
                 service.close()
