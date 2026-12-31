@@ -1,20 +1,20 @@
 # Finished Product Workflow Studio
 
-**Version 2.0.1** · © Abdo - All rights reserved.
+**Version 2.2.0** · © Abdo - All rights reserved.
 
 Finished Product Workflow Studio is a standalone Windows desktop application for coordinating finished-product samples between Receiving and Quality Control. It is a new project with its own database and upload folders; it does not read or modify the existing `FinishedProductWorkFlow` app or its data.
 
 ## What it includes
 
-- Sample registration for single batches or ascending batch ranges, indexed search and filters, pagination, editable sample details, workflow history, bulk status/comment/assignment actions, and a recycle bin.
-- Per-user sample-table column selection, JSON-backed custom sample fields, and saved accent/avatar colors shared across that user's open sessions.
-- Configurable workflow status names and colors, analyst assignment, per-role permissions and per-user allow/deny overrides.
+- Sample registration for single batches or ascending batch ranges, product/batch search, multi-status/stage/type/date filters, first/last paging, drag selection, editable sample details, workflow history, bulk comment/assignment actions, and a recycle bin.
+- Per-user sample-table column selection, typed administrator-defined custom fields, saved accent/avatar colors, and profile photos shared across that user's open sessions.
+- Configurable workflow status names and colors, admin-managed stages, sample types/subtypes, typed custom columns and status actions with comment, assignment and COA requirements; analyst assignment, per-role permissions and per-user allow/deny overrides.
 - Multiple Excel/CSV COA files and PDF sample charts per sample, with upload, download, replacement and deletion.
-- Product-based Excel/CSV/PDF validation records with multi-file upload, download, replacement and deletion.
+- Product-based Excel/CSV/PDF validation records with product/file-name search, multi-file upload, download, replacement and deletion.
 - General and direct chat, unread counts, message deletion, and an administrator chat switch.
-- Searchable audit history, audit recording controls, sample history, and password-protected clear.
-- PDF reports and saved templates with paper size, orientation, columns, heading and footer. The copyright notice is always printed.
-- Manual and scheduled database/file backups, archive download and restore, retention controls, and a password-protected factory reset.
+- Searchable and filterable audit history, audit recording controls, sample history, and password-protected clear.
+- PDF reports and saved/duplicated templates with paper size, orientation, columns, heading and footer; selected sample rows can be exported. The copyright notice is always printed.
+- Workspace logo/background branding, manual and scheduled database/file backups with hours/days/weeks/months/years periods, archive download and restore, retention controls, and a password-protected factory reset.
 - Automatic multi-window refresh from a shared local SQLite database. Each executable launch has an independent desktop session; the default poll interval is 3.5 seconds.
 
 ## First launch
@@ -40,13 +40,13 @@ python tools/seal.py
 python tools/build.py
 ```
 
-The single-file executable is created at `dist\FinishedProductWorkflowStudio-2.0.1.exe`. The Windows build workflow runs the tests, packages the app, smoke-tests the packaged executable and publishes the executable as the `FinishedProductWorkflowStudio-2.0.1-windows-x64` Actions artifact.
+The single-file executable is created at `dist\FinishedProductWorkflowStudio-2.2.0.exe`. The Windows build workflow runs the tests, packages the app, smoke-tests the packaged executable and publishes the executable as the `FinishedProductWorkflowStudio-2.2.0-windows-x64` Actions artifact.
 
 After changing `src\static\`, run `python tools\seal.py` before a development launch or build. The app verifies the sealed UI assets at startup. This check is a tamper deterrent, not cryptographic source protection.
 
 ## Proprietary source and ownership
 
-This is **not open-source software**. The project includes `LICENSE.txt` and the executable displays © Abdo and version 2.0.1, including in its Windows file properties and generated PDF reports. Keep the GitHub repository private and grant write access only to the project owner and people the owner authorizes.
+This is **not open-source software**. The project includes `LICENSE.txt` and the executable displays © Abdo and version 2.2.0, including in its Windows file properties and generated PDF reports. Keep the GitHub repository private and grant write access only to the project owner and people the owner authorizes.
 
 Repository permissions are the actual control over who can edit the source. A program cannot technically prevent someone who already has a copy of its source or executable from altering that copy; the UI integrity manifest only detects casual changes to bundled UI assets.
 

@@ -36,6 +36,24 @@ DEFAULT_ROLE_PERMISSIONS = {
     ],
 }
 
+DEFAULT_WORKFLOW_TRANSITIONS = [
+    {"from_status": "Registered", "to_status": "Received", "label": "Receive sample", "permission": "samples.status"},
+    {"from_status": "Received", "to_status": "Pending", "label": "Set pending", "permission": "samples.status"},
+    {"from_status": "Pending", "to_status": "Received", "label": "Return to received", "permission": "samples.status"},
+    {"from_status": "Received", "to_status": "Ongoing", "label": "Start analysis", "permission": "samples.status", "requires_assignee": True},
+    {"from_status": "Pending", "to_status": "Ongoing", "label": "Start analysis", "permission": "samples.status", "requires_assignee": True},
+    {"from_status": "Awaiting", "to_status": "Received", "label": "Resume as received", "permission": "samples.status"},
+    {"from_status": "Awaiting", "to_status": "Ongoing", "label": "Resume analysis", "permission": "samples.status", "requires_assignee": True},
+    {"from_status": "Ongoing", "to_status": "Completed", "label": "Complete analysis", "permission": "samples.status", "requires_coa": True},
+    {"from_status": "Completed", "to_status": "Reviewed", "label": "Review work", "permission": "samples.status", "records_reviewer": True},
+    {"from_status": "Completed", "to_status": "Ongoing", "label": "Return for revision", "permission": "samples.status", "requires_comment": True},
+    {"from_status": "Reviewed", "to_status": "Ongoing", "label": "Return for revision", "permission": "samples.status", "requires_comment": True},
+    {"from_status": "Reviewed", "to_status": "Approved", "label": "Approve", "permission": "samples.status", "records_approver": True},
+    {"from_status": "*", "to_status": "OOS", "label": "Mark as OOS", "permission": "samples.status", "requires_comment": True},
+    {"from_status": "*", "to_status": "Awaiting", "label": "Mark as awaiting", "permission": "samples.status", "requires_comment": True},
+    {"from_status": "OOS", "to_status": "Ongoing", "label": "Resume analysis", "permission": "samples.status", "requires_assignee": True},
+]
+
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -201,7 +219,32 @@ def initialize(path: str | Path) -> None:
                 ("revision", "0"), ("audit_enabled", "1"), ("chat_enabled", "1"),
                 ("app_name", "Finished Product Workflow Studio"),
                 ("backup_interval_hours", "24"), ("backup_retention", "10"),
+                ("backup_period_unit", "hours"), ("backup_period_value", "24"),
                 ("automatic_backup_last", str(int(time.time()))),
+            ):
+                db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, value))
+            for key, value in (
+                ("workflow_stages", json.dumps(["Finished", "Finished Product", "Semi-Finished Product", "Process Validation", "Bulk"])),
+                ("workflow_sample_types", json.dumps([
+                    "Production Batch", "Process Validation", "Hold Time Study",
+                    "Initial", "Final", "Bulk 10 Samples", "Bulk Filling", "Stripping",
+                ])),
+                ("workflow_subtypes", json.dumps({
+                    "Process Validation": ["Bulk 10 Samples", "Bulk Filling", "Stripping"],
+                    "Hold Time Study": ["Initial Sample", "Final Sample"],
+                })),
+                ("workflow_custom_columns", "[]"),
+                ("workflow_transitions", json.dumps([
+                    {
+                        **transition,
+                        "id": index,
+                        **{flag: bool(transition.get(flag, False)) for flag in (
+                            "requires_comment", "requires_assignee", "requires_coa",
+                            "records_reviewer", "records_approver",
+                        )},
+                    }
+                    for index, transition in enumerate(DEFAULT_WORKFLOW_TRANSITIONS, 1)
+                ])),
             ):
                 db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, value))
             if db.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:

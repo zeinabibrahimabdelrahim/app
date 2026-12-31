@@ -29,7 +29,7 @@ def main() -> None:
     create_icon(icon)
     command = [
         sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", "--onefile",
-        "--windowed", "--name", "FinishedProductWorkflowStudio-2.0.1",
+        "--windowed", "--name", "FinishedProductWorkflowStudio-2.2.0",
         "--icon", str(icon), "--version-file", str(ROOT / "tools" / "version_info.txt"),
         "--add-data", f"{ROOT / 'src' / 'static'};src/static",
         "--hidden-import", "webview.platforms.edgechromium",
@@ -37,7 +37,7 @@ def main() -> None:
         str(ROOT / "run.py"),
     ]
     subprocess.run(command, cwd=ROOT, check=True)
-    print(f"Built {ROOT / 'dist' / 'FinishedProductWorkflowStudio-2.0.1.exe'}")
+    print(f"Built {ROOT / 'dist' / 'FinishedProductWorkflowStudio-2.2.0.exe'}")
 
 
 if __name__ == "__main__":

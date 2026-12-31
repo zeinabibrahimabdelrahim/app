@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 from src.api import create_app
 from src.database import connect, transaction, utc_now
 from src.desktop import LocalService, main as desktop_main
@@ -46,7 +48,7 @@ class WorkflowAppTests(unittest.TestCase):
 
     def test_version_copyright_and_health_are_available(self):
         about = self.client.get("/api/about").get_json()
-        self.assertEqual(about["version"], "2.0.1")
+        self.assertEqual(about["version"], "2.2.0")
         self.assertIn("Abdo", about["copyright"])
         self.assertEqual(self.client.get("/api/health").status_code, 200)
 
@@ -58,10 +60,52 @@ class WorkflowAppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertEqual(response.get_json()["preferences"]["sample_columns"], ["product", "status", "custom:Line"])
         self.assertEqual(response.get_json()["preferences"]["accent_color"], "#127a6c")
+        resized = self.client.put("/api/preferences", headers=self.headers,
+                                  json={"detail_dock": "bottom", "detail_size": 520})
+        self.assertEqual(resized.get_json()["preferences"]["detail_dock"], "bottom")
+        self.assertEqual(resized.get_json()["preferences"]["detail_size"], 520)
+        invalid_size = self.client.put("/api/preferences", headers=self.headers,
+                                       json={"detail_size": 100})
+        self.assertEqual(invalid_size.status_code, 400)
         invalid = self.client.put("/api/preferences", headers=self.headers, json={
             "sample_columns": ["not-a-column"],
         })
         self.assertEqual(invalid.status_code, 400)
+
+    def test_backup_period_units_are_converted_for_scheduler(self):
+        response = self.client.put("/api/admin/settings", headers=self.headers,
+                                   json={"backup_period_value": 2, "backup_period_unit": "months"})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        settings = self.client.get("/api/admin/settings", headers=self.headers).get_json()["settings"]
+        self.assertEqual(settings["backup_period_unit"], "months")
+        self.assertEqual(float(settings["backup_interval_hours"]), 1440)
+        invalid = self.client.put("/api/admin/settings", headers=self.headers,
+                                  json={"backup_period_value": 2, "backup_period_unit": "years"})
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_workspace_branding_and_user_avatar_uploads(self):
+        image_buffer = io.BytesIO()
+        Image.new("RGB", (4, 4), (30, 120, 110)).save(image_buffer, format="PNG")
+        image_bytes = image_buffer.getvalue()
+        branding = self.client.post("/api/admin/appearance", headers=self.headers, data={
+            "logo": (io.BytesIO(image_bytes), "logo.png"),
+            "background": (io.BytesIO(image_bytes), "background.png"),
+        }, content_type="multipart/form-data")
+        self.assertEqual(branding.status_code, 200, branding.get_json())
+        self.assertTrue(self.client.get("/api/branding").get_json()["logo_available"])
+        logo = self.client.get("/api/branding/logo")
+        self.assertEqual(logo.data, image_bytes)
+        logo.close()
+
+        avatar = self.client.post("/api/avatar", headers=self.headers,
+                                  data={"photo": (io.BytesIO(image_bytes), "profile.png")},
+                                  content_type="multipart/form-data")
+        self.assertEqual(avatar.status_code, 200, avatar.get_json())
+        profile_image = self.client.get("/api/avatar", headers=self.headers)
+        self.assertEqual(profile_image.data, image_bytes)
+        profile_image.close()
+        self.assertEqual(self.client.delete("/api/avatar", headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/avatar", headers=self.headers).status_code, 404)
 
     def test_ui_integrity_manifest_detects_changed_asset(self):
         source = Path(__file__).resolve().parents[1] / "src" / "static"
@@ -81,6 +125,8 @@ class WorkflowAppTests(unittest.TestCase):
         self.assertIn("@media (max-width: 900px)", styles)
         self.assertIn("min-height: 42px", styles)
         self.assertIn("flex: 0 0 24px", styles)
+        self.assertIn(".sample-workspace.dock-right", styles)
+        self.assertIn("Resize sample details", (root / "app.js").read_text(encoding="utf-8"))
 
     def test_desktop_uses_pywebview_private_default_without_private_mode_kwargs(self):
         class ClosedEvent:
@@ -132,17 +178,76 @@ class WorkflowAppTests(unittest.TestCase):
             "product": "Product B", "batch": "B-1", "sample_date": "2026-01-03",
         }).get_json()
         sample_id = created["ids"][0]
+        transitions = self.client.get("/api/workflow", headers=self.headers).get_json()["config"]["transitions"]
+        oos_action = next(action for action in transitions if action["to_status"] == "OOS")
         missing_comment = self.client.post(f"/api/samples/{sample_id}/status", headers=self.headers,
-                                           json={"status": "OOS"})
+                                           json={"status": "OOS", "transition_id": oos_action["id"]})
         self.assertEqual(missing_comment.status_code, 400)
         changed = self.client.post(f"/api/samples/{sample_id}/status", headers=self.headers,
-                                   json={"status": "OOS", "comment": "Out of specification"})
+                                   json={"status": "OOS", "comment": "Out of specification",
+                                         "transition_id": oos_action["id"]})
         self.assertEqual(changed.status_code, 200)
         history = self.client.get(f"/api/samples/{sample_id}/history", headers=self.headers).get_json()["items"]
         self.assertEqual(history[0]["details"]["status"], "OOS")
         dashboard = self.client.get("/api/dashboard", headers=self.headers).get_json()
         self.assertEqual(dashboard["counts"]["OOS"], 1)
         self.assertEqual(len(dashboard["recent"]), 1)
+
+    def test_admin_workflow_configuration_controls_registration_and_actions(self):
+        config = {
+            "stages": ["Quality control"],
+            "sample_types": ["Initial"],
+            "subtypes": {"Initial": ["Line A"]},
+            "custom_columns": [{
+                "key": "department", "label": "Department", "type": "text",
+                "options": [], "required": True, "show_in_table": True,
+            }],
+            "transitions": [{
+                "from_status": "Registered", "to_status": "Pending", "label": "Send for review",
+                "permission": "samples.status", "requires_comment": True,
+            }],
+        }
+        saved = self.client.put("/api/admin/workflow/config", headers=self.headers, json=config)
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        self.assertEqual(self.client.get("/api/workflow", headers=self.headers).get_json()["config"]["stages"],
+                         ["Quality control"])
+        duplicate_names = self.client.put("/api/admin/workflow/config", headers=self.headers,
+                                          json=config | {"stages": ["Same", "Same"]})
+        self.assertEqual(duplicate_names.status_code, 400)
+
+        invalid_sample = self.client.post("/api/samples", headers=self.headers, json={
+            "product": "Configured product", "batch": "C-0", "sample_date": "2026-01-03",
+            "stage": "Unknown", "sample_type": "Initial", "custom_fields": {"department": "QC"},
+        })
+        self.assertEqual(invalid_sample.status_code, 400)
+        missing_required = self.client.post("/api/samples", headers=self.headers, json={
+            "product": "Configured product", "batch": "C-1", "sample_date": "2026-01-03",
+            "stage": "Quality control", "sample_type": "Initial", "type_detail": "Line A",
+        })
+        self.assertEqual(missing_required.status_code, 400)
+        created = self.client.post("/api/samples", headers=self.headers, json={
+            "product": "Configured product", "batch": "C-2", "sample_date": "2026-01-03",
+            "stage": "Quality control", "sample_type": "Initial", "type_detail": "Line A",
+            "custom_fields": {"department": "QC"},
+        })
+        sample_id = created.get_json()["ids"][0]
+        denied = self.client.post(f"/api/samples/{sample_id}/status", headers=self.headers,
+                                  json={"status": "Pending", "comment": "Review"})
+        self.assertEqual(denied.status_code, 400)
+        no_comment = self.client.post(f"/api/samples/{sample_id}/status", headers=self.headers,
+                                      json={"status": "Pending", "transition_id": 1})
+        self.assertEqual(no_comment.status_code, 400)
+        action = self.client.post(f"/api/samples/{sample_id}/status", headers=self.headers,
+                                  json={"status": "Pending", "transition_id": 1, "comment": "Review"})
+        self.assertEqual(action.status_code, 200, action.get_json())
+        filtered = self.client.get("/api/samples?status=Pending&status=Registered", headers=self.headers)
+        self.assertEqual([sample["id"] for sample in filtered.get_json()["items"]], [sample_id])
+        blocked_bulk = self.client.post("/api/samples/bulk", headers=self.headers,
+                                        json={"ids": [sample_id], "action": "status", "status": "Reviewed"})
+        self.assertEqual(blocked_bulk.status_code, 400)
+        audit = self.client.get("/api/audit?action=sample_status_changed&actor=Administrator",
+                                headers=self.headers).get_json()
+        self.assertEqual(audit["items"][0]["entity_id"], str(sample_id))
 
     def test_sample_edit_and_attachment_replacement(self):
         created = self.client.post("/api/samples", headers=self.headers, json={
@@ -246,6 +351,143 @@ class WorkflowAppTests(unittest.TestCase):
             for service in services:
                 service.close()
 
+    def test_sample_and_validation_previews_support_tables_and_pdf(self):
+        created = self.client.post("/api/samples", headers=self.headers, json={
+            "product": "Preview product", "batch": "P-1", "sample_date": "2026-01-03",
+        }).get_json()
+        sample_id = created["ids"][0]
+        for kind, filename, content in (
+            ("coa", "coa.csv", b"Item,Value\nA,1\n"),
+            ("coa", "broken.xlsx", b"not a workbook"),
+            ("chart", "chart.pdf", b"%PDF-1.4\npreview\n%%EOF"),
+        ):
+            uploaded = self.client.post(
+                f"/api/files/{kind}/{sample_id}", headers=self.headers,
+                data={"file": (io.BytesIO(content), filename)}, content_type="multipart/form-data",
+            )
+            self.assertEqual(uploaded.status_code, 201, uploaded.get_json())
+        sample_files = [
+            *self.client.get(f"/api/files/coa/{sample_id}", headers=self.headers).get_json()["items"],
+            *self.client.get(f"/api/files/chart/{sample_id}", headers=self.headers).get_json()["items"],
+        ]
+        spreadsheet_id = next(item["id"] for item in sample_files if item["filename"] == "coa.csv")
+        malformed_id = next(item["id"] for item in sample_files if item["filename"] == "broken.xlsx")
+        pdf_id = next(item["id"] for item in sample_files if item["filename"] == "chart.pdf")
+        table = self.client.get(f"/api/files/preview/{spreadsheet_id}", headers=self.headers)
+        self.assertEqual(table.status_code, 200)
+        self.assertEqual(table.get_json()["headers"], ["Item", "Value"])
+        self.assertEqual(table.get_json()["rows"], [["A", "1"]])
+        self.assertEqual(self.client.get(
+            f"/api/files/preview/{malformed_id}", headers=self.headers
+        ).status_code, 415)
+        pdf = self.client.get(f"/api/files/preview/{pdf_id}", headers=self.headers)
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf.mimetype, "application/pdf")
+        pdf.close()
+
+        product = self.client.post("/api/validation/products", headers=self.headers,
+                                   json={"name": "Preview validation"}).get_json()
+        for filename, content in (
+            ("validation.csv", b"Check,Result\nPotency,Pass\n"),
+            ("broken.xlsx", b"not a workbook"),
+            ("validation.pdf", b"%PDF-1.4\nvalidation\n%%EOF"),
+        ):
+            uploaded = self.client.post(
+                f"/api/validation/products/{product['id']}/files", headers=self.headers,
+                data={"files": (io.BytesIO(content), filename)}, content_type="multipart/form-data",
+            )
+            self.assertEqual(uploaded.status_code, 201, uploaded.get_json())
+        validation_files = self.client.get(
+            f"/api/validation/products/{product['id']}/files", headers=self.headers
+        ).get_json()["items"]
+        validation_csv = next(item["id"] for item in validation_files if item["filename"] == "validation.csv")
+        validation_malformed = next(item["id"] for item in validation_files if item["filename"] == "broken.xlsx")
+        validation_pdf = next(item["id"] for item in validation_files if item["filename"] == "validation.pdf")
+        table = self.client.get(f"/api/validation/files/{validation_csv}/preview", headers=self.headers)
+        self.assertEqual(table.status_code, 200)
+        self.assertEqual(table.get_json()["rows"], [["Potency", "Pass"]])
+        self.assertEqual(self.client.get(
+            f"/api/validation/files/{validation_malformed}/preview", headers=self.headers
+        ).status_code, 415)
+        pdf = self.client.get(f"/api/validation/files/{validation_pdf}/preview", headers=self.headers)
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf.mimetype, "application/pdf")
+        pdf.close()
+
+    def test_preview_endpoints_require_download_permissions(self):
+        created = self.client.post("/api/samples", headers=self.headers, json={
+            "product": "Restricted preview", "batch": "RP-1", "sample_date": "2026-01-03",
+        }).get_json()
+        self.client.post(
+            f"/api/files/coa/{created['ids'][0]}", headers=self.headers,
+            data={"file": (io.BytesIO(b"A,B\n1,2\n"), "restricted.csv")},
+            content_type="multipart/form-data",
+        )
+        file_id = self.client.get(
+            f"/api/files/coa/{created['ids'][0]}", headers=self.headers
+        ).get_json()["items"][0]["id"]
+        product = self.client.post("/api/validation/products", headers=self.headers,
+                                   json={"name": "Restricted validation"}).get_json()
+        self.client.post(
+            f"/api/validation/products/{product['id']}/files", headers=self.headers,
+            data={"files": (io.BytesIO(b"A,B\n1,2\n"), "restricted.csv")},
+            content_type="multipart/form-data",
+        )
+        validation_file = self.client.get(
+            f"/api/validation/products/{product['id']}/files", headers=self.headers
+        ).get_json()["items"][0]["id"]
+
+        created_user = self.client.post("/api/admin/users", headers=self.headers, json={
+            "username": "previewonly", "display_name": "Preview User",
+            "password": "Temporary123!", "role": "Analyst",
+        })
+        self.assertEqual(created_user.status_code, 201, created_user.get_json())
+        user_id = created_user.get_json()["id"]
+        self.assertEqual(self.client.patch(
+            f"/api/admin/users/{user_id}", headers=self.headers,
+            json={"overrides": {"files.download": False, "validation.download": False}},
+        ).status_code, 200)
+        user = self.app.test_client()
+        login = user.post("/api/login", json={"username": "previewonly", "password": "Temporary123!"})
+        token = login.get_json()["token"]
+        user_headers = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(user.post("/api/password", headers=user_headers, json={
+            "old_password": "Temporary123!", "new_password": "PreviewSecure123!",
+        }).status_code, 200)
+        login = user.post("/api/login", json={"username": "previewonly", "password": "PreviewSecure123!"})
+        user_headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        self.assertEqual(user.get(f"/api/files/preview/{file_id}", headers=user_headers).status_code, 403)
+        self.assertEqual(user.get(
+            f"/api/validation/files/{validation_file}/preview", headers=user_headers
+        ).status_code, 403)
+
+    def test_report_template_renders_with_optional_workspace_logo(self):
+        logo_buffer = io.BytesIO()
+        Image.new("RGB", (48, 24), color=(18, 37, 63)).save(logo_buffer, format="PNG")
+        appearance = self.client.post(
+            "/api/admin/appearance", headers=self.headers,
+            data={"logo": (io.BytesIO(logo_buffer.getvalue()), "workspace.png")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(appearance.status_code, 200, appearance.get_json())
+        template = self.client.post("/api/reports/templates", headers=self.headers, json={
+            "name": "QA report",
+            "config": {
+                "title": "Quality report", "header": "Quality Control",
+                "footer": "Internal use", "paper_size": "A4",
+                "orientation": "portrait", "columns": ["product", "batch"],
+                "include_logo": True,
+            },
+        })
+        self.assertEqual(template.status_code, 200, template.get_json())
+        template_id = self.client.get("/api/reports/templates", headers=self.headers).get_json()["items"][0]["id"]
+        report = self.client.post("/api/reports/pdf", headers=self.headers,
+                                  json={"template_id": template_id})
+        self.assertEqual(report.status_code, 200)
+        self.assertEqual(report.mimetype, "application/pdf")
+        self.assertTrue(report.data.startswith(b"%PDF"))
+        report.close()
+
     def test_validation_files_and_permissions(self):
         product = self.client.post("/api/validation/products", headers=self.headers,
                                    json={"name": "Product C"}).get_json()
@@ -255,6 +497,8 @@ class WorkflowAppTests(unittest.TestCase):
             content_type="multipart/form-data",
         )
         self.assertEqual(upload.status_code, 201, upload.get_json())
+        searched = self.client.get("/api/validation/products?q=check.csv", headers=self.headers).get_json()
+        self.assertEqual([item["name"] for item in searched["items"]], ["Product C"])
         listing = self.client.get(f"/api/validation/products/{product['id']}/files", headers=self.headers).get_json()
         self.assertEqual(listing["items"][0]["filename"], "check.csv")
         downloaded = self.client.get(f"/api/validation/files/{listing['items'][0]['id']}", headers=self.headers)

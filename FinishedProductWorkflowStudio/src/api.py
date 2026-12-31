@@ -3,18 +3,22 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import csv
 import json
+import posixpath
 import secrets
 import sqlite3
 import stat
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from pathlib import PurePosixPath
 
 from flask import Flask, current_app, g, jsonify, request, send_file, send_from_directory
+from PIL import Image, UnidentifiedImageError
 from werkzeug.utils import secure_filename
 
 from .backup import create_archive, prune_archives
@@ -34,11 +38,115 @@ DEFAULT_PREFERENCES = {
     "sample_columns": ["product", "batch", "sample_date", "stage", "status", "assignee_name", "files"],
     "accent_color": "#18a999",
     "avatar_color": "#d4f1ec",
+    "detail_dock": "right",
+    "detail_size": 360,
 }
 BASE_SAMPLE_COLUMNS = {
     "product", "batch", "sample_date", "sample_time", "stage", "sample_type",
     "type_detail", "status", "assignee_name", "comment", "files",
 }
+
+
+def spreadsheet_preview(path: Path) -> dict:
+    if path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("This file is too large to preview (8 MB maximum)")
+    suffix = path.suffix.lower()
+    limited = False
+    if suffix == ".csv":
+        with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as stream:
+            rows = []
+            for index, row in enumerate(csv.reader(stream)):
+                if index >= 41:
+                    limited = True
+                    break
+                rows.append(row[:20])
+                limited |= len(row) > 20
+    elif suffix in {".xlsx", ".xlsm"}:
+        with zipfile.ZipFile(path) as workbook:
+            infos = workbook.infolist()
+            if len(infos) > 1000 or sum(info.file_size for info in infos) > 32 * 1024 * 1024:
+                raise ValueError("This workbook is too large to preview safely")
+            names = set(workbook.namelist())
+            required = {"xl/workbook.xml", "xl/_rels/workbook.xml.rels"}
+            if not required.issubset(names):
+                raise ValueError("Workbook structure is incomplete")
+
+            def read_xml(name):
+                content = workbook.read(name)
+                if len(content) > 8 * 1024 * 1024 or b"<!DOCTYPE" in content.upper():
+                    raise ValueError("Workbook XML exceeds the preview limits")
+                return ET.fromstring(content)
+
+            workbook_xml = read_xml("xl/workbook.xml")
+            rels_xml = read_xml("xl/_rels/workbook.xml.rels")
+            ns = {
+                "main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+                "officeRel": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "packageRel": "http://schemas.openxmlformats.org/package/2006/relationships",
+            }
+            sheet = workbook_xml.find("main:sheets/main:sheet", ns)
+            if sheet is None:
+                raise ValueError("Workbook contains no worksheets")
+            relation_id = sheet.attrib.get(f"{{{ns['officeRel']}}}id")
+            relation = next((item for item in rels_xml.findall("packageRel:Relationship", ns)
+                             if item.attrib.get("Id") == relation_id), None)
+            if relation is None or relation.attrib.get("TargetMode") == "External":
+                raise ValueError("First worksheet could not be resolved")
+            target = relation.attrib.get("Target", "")
+            sheet_name = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
+            if sheet_name not in names or sheet_name.startswith("../"):
+                raise ValueError("First worksheet path is invalid")
+
+            shared = []
+            if "xl/sharedStrings.xml" in names:
+                strings_xml = read_xml("xl/sharedStrings.xml")
+                shared = ["".join(node.itertext()) for node in strings_xml.findall("main:si", ns)]
+            sheet_xml = read_xml(sheet_name)
+            rows = []
+            for row_index, row in enumerate(sheet_xml.findall(".//main:sheetData/main:row", ns)):
+                if row_index >= 41:
+                    limited = True
+                    break
+                values = []
+                for cell in row.findall("main:c", ns):
+                    reference = cell.attrib.get("r", "")
+                    letters = "".join(char for char in reference if char.isalpha()).upper()
+                    column_index = 0
+                    for letter in letters:
+                        column_index = column_index * 26 + ord(letter) - ord("A") + 1
+                    column_index = max(1, min(column_index, 20))
+                    while len(values) < column_index:
+                        values.append("")
+                    cell_type = cell.attrib.get("t")
+                    if cell_type == "inlineStr":
+                        value = "".join(cell.find("main:is", ns).itertext()) if cell.find("main:is", ns) is not None else ""
+                    else:
+                        value_node = cell.find("main:v", ns)
+                        value = value_node.text if value_node is not None and value_node.text is not None else ""
+                        if cell_type == "s" and value:
+                            try:
+                                value = shared[int(value)]
+                            except (IndexError, ValueError):
+                                value = ""
+                    values[column_index - 1] = value
+                    if len(values) >= 20:
+                        limited = True
+                        break
+                rows.append(values)
+    elif suffix == ".xls":
+        raise ValueError("Legacy .xls files cannot be previewed; download and open this file in Excel")
+    else:
+        raise ValueError("This file type does not support table preview")
+
+    if not rows:
+        return {"headers": [], "rows": [], "limited": limited}
+    width = max((len(row) for row in rows), default=0)
+    headers = [str(value or f"Column {index + 1}") for index, value in enumerate(rows[0] + [""] * (width - len(rows[0])))]
+    return {
+        "headers": headers[:20],
+        "rows": [[str(value) for value in row[:20]] for row in rows[1:41]],
+        "limited": limited,
+    }
 
 
 def create_app(database_path: str | Path, data_path: str | Path | None = None) -> Flask:
@@ -101,6 +209,27 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
         row = db().execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         return row["value"] if row else fallback
 
+    def store_image(upload, folder: str, prefix: str, allowed_formats: set[str]) -> str:
+        extension = Path(secure_filename(upload.filename or "")).suffix.lower()
+        extensions = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+        image_format = extensions.get(extension)
+        if image_format not in allowed_formats:
+            raise ValueError("Choose a supported PNG, JPG or WEBP image")
+        content = upload.read(8 * 1024 * 1024 + 1)
+        if len(content) > 8 * 1024 * 1024:
+            raise ValueError("Image files must be 8 MB or smaller")
+        try:
+            with Image.open(io.BytesIO(content)) as image:
+                if image.format != image_format:
+                    raise ValueError("The uploaded image format does not match its file extension")
+                image.verify()
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+            raise ValueError("The uploaded file is not a valid supported image") from exc
+        filename = f"{prefix}{secrets.token_hex(16)}{extension}"
+        destination = Path(current_app.config["UPLOADS"]) / folder / filename
+        destination.write_bytes(content)
+        return filename
+
     def changed():
         db().execute(
             "INSERT INTO settings(key,value) VALUES('revision','1') "
@@ -148,6 +277,88 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
     @app.get("/api/about")
     def about():
         return jsonify(name=APP_NAME, version=APP_VERSION, copyright=COPYRIGHT_NOTICE, license=LICENSE_NOTICE)
+
+    @app.get("/api/branding")
+    def branding_metadata():
+        return jsonify(
+            app_name=setting("app_name", APP_NAME),
+            logo_available=bool(setting("logo_file")),
+            background_available=bool(setting("background_file")),
+        )
+
+    @app.get("/api/branding/<kind>")
+    def branding_asset(kind):
+        key = {"logo": "logo_file", "background": "background_file"}.get(kind)
+        filename = setting(key) if key else ""
+        path = Path(current_app.config["UPLOADS"]) / "branding" / filename
+        if not filename or not path.is_file():
+            return jsonify(error="Branding image not found"), 404
+        return send_file(path, as_attachment=False, conditional=True)
+
+    @app.post("/api/avatar")
+    @require()
+    def upload_avatar():
+        upload = request.files.get("photo")
+        if not upload or not upload.filename:
+            return jsonify(error="Choose an avatar image"), 400
+        try:
+            filename = store_image(upload, "avatars", "avatar_", {"JPEG", "PNG", "WEBP"})
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        row = db().execute(
+            "SELECT value FROM user_preferences WHERE user_id=? AND key='avatar_photo'",
+            (current_user()["id"],),
+        ).fetchone()
+        old_filename = json.loads(row["value"]) if row else ""
+        with transaction(db()):
+            db().execute(
+                """INSERT INTO user_preferences(user_id,key,value,updated_at) VALUES(?,?,?,?)
+                   ON CONFLICT(user_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at""",
+                (current_user()["id"], "avatar_photo", json.dumps(filename), utc_now()),
+            )
+            audit("avatar_updated", "user", current_user()["id"])
+            changed()
+        if old_filename:
+            try:
+                (Path(current_app.config["UPLOADS"]) / "avatars" / old_filename).unlink(missing_ok=True)
+            except OSError:
+                app.logger.exception("Unable to remove previous avatar image %s", old_filename)
+        return jsonify(ok=True)
+
+    @app.get("/api/avatar")
+    @require()
+    def get_avatar():
+        row = db().execute(
+            "SELECT value FROM user_preferences WHERE user_id=? AND key='avatar_photo'",
+            (current_user()["id"],),
+        ).fetchone()
+        filename = json.loads(row["value"]) if row else ""
+        path = Path(current_app.config["UPLOADS"]) / "avatars" / filename
+        if not filename or not path.is_file():
+            return jsonify(error="Avatar image not found"), 404
+        return send_file(path, as_attachment=False, conditional=True)
+
+    @app.delete("/api/avatar")
+    @require()
+    def remove_avatar():
+        row = db().execute(
+            "SELECT value FROM user_preferences WHERE user_id=? AND key='avatar_photo'",
+            (current_user()["id"],),
+        ).fetchone()
+        filename = json.loads(row["value"]) if row else ""
+        with transaction(db()):
+            db().execute(
+                "DELETE FROM user_preferences WHERE user_id=? AND key='avatar_photo'",
+                (current_user()["id"],),
+            )
+            audit("avatar_removed", "user", current_user()["id"])
+            changed()
+        if filename:
+            try:
+                (Path(current_app.config["UPLOADS"]) / "avatars" / filename).unlink(missing_ok=True)
+            except OSError:
+                app.logger.exception("Unable to remove avatar image %s", filename)
+        return jsonify(ok=True)
 
     @app.post("/api/login")
     def login():
@@ -243,6 +454,19 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
                 if len(color) != 7 or not color.startswith("#") or any(c not in "0123456789abcdefABCDEF" for c in color[1:]):
                     return jsonify(error=f"{key.replace('_', ' ').title()} must be a six-digit hex color"), 400
                 normalized[key] = color.lower()
+        if "detail_dock" in payload:
+            dock = str(payload["detail_dock"])
+            if dock not in {"right", "bottom"}:
+                return jsonify(error="Sample details must be docked right or bottom"), 400
+            normalized["detail_dock"] = dock
+        if "detail_size" in payload:
+            try:
+                size = int(payload["detail_size"])
+            except (TypeError, ValueError):
+                return jsonify(error="Sample details size must be a whole number"), 400
+            if not 240 <= size <= 800:
+                return jsonify(error="Sample details size must be between 240 and 800 pixels"), 400
+            normalized["detail_size"] = size
         with transaction(db()):
             for key, value in normalized.items():
                 db().execute(
@@ -255,10 +479,19 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
         return get_preferences()
 
     @app.get("/api/workflow")
-    @require("samples.view")
+    @require()
     def public_workflow():
+        if not (allowed("samples.view") or allowed("samples.create")):
+            return jsonify(error="Permission denied"), 403
         rows = db().execute("SELECT name,color,sort_order FROM workflow_statuses WHERE enabled=1 ORDER BY sort_order,name").fetchall()
-        return jsonify(items=[dict(row) for row in rows])
+        config = {
+            "stages": json.loads(setting("workflow_stages", '["Finished product"]')),
+            "sample_types": json.loads(setting("workflow_sample_types", "[]")),
+            "subtypes": json.loads(setting("workflow_subtypes", "{}")),
+            "custom_columns": json.loads(setting("workflow_custom_columns", "[]")),
+            "transitions": json.loads(setting("workflow_transitions", "[]")),
+        }
+        return jsonify(items=[dict(row) for row in rows], config=config)
 
     @app.get("/api/assignable-users")
     @require("samples.assign")
@@ -293,11 +526,18 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
         limit = max(1, min(int(request.args.get("limit", 100)), 500))
         clauses = ["s.deleted_at IS NULL"]
         params: list[object] = []
-        for field in ("product", "batch", "status", "stage", "sample_type"):
+        for field in ("product", "batch", "stage", "sample_type"):
             value = request.args.get(field)
             if value:
                 clauses.append(f"s.{field} LIKE ?")
                 params.append(f"%{value[:120]}%")
+        statuses = request.args.getlist("status")
+        if len(statuses) == 1 and "," in statuses[0]:
+            statuses = statuses[0].split(",")
+        statuses = [value.strip()[:60] for value in statuses if value.strip()]
+        if statuses:
+            clauses.append("s.status IN (" + ",".join("?" for _ in statuses) + ")")
+            params.extend(statuses)
         date_from, date_to = request.args.get("from"), request.args.get("to")
         if date_from:
             clauses.append("s.sample_date>=?")
@@ -334,6 +574,24 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
             return jsonify(error="Sample date must use YYYY-MM-DD"), 400
         if not isinstance(payload.get("custom_fields") or {}, dict):
             return jsonify(error="Custom fields must be an object"), 400
+        configured_stages = json.loads(setting("workflow_stages", "[]"))
+        configured_types = json.loads(setting("workflow_sample_types", "[]"))
+        configured_subtypes = json.loads(setting("workflow_subtypes", "{}"))
+        if payload.get("stage") and configured_stages and payload["stage"] not in configured_stages:
+            return jsonify(error="Choose a configured sample stage"), 400
+        if payload.get("sample_type") and configured_types and payload["sample_type"] not in configured_types:
+            return jsonify(error="Choose a configured sample type"), 400
+        if payload.get("type_detail") and payload.get("sample_type") in configured_subtypes:
+            if payload["type_detail"] not in configured_subtypes[payload["sample_type"]]:
+                return jsonify(error="Choose a configured sample type detail"), 400
+        configured_columns = json.loads(setting("workflow_custom_columns", "[]"))
+        custom_values = payload.get("custom_fields") or {}
+        for column in configured_columns:
+            value = custom_values.get(column["key"], "")
+            if column["required"] and (value is None or value is False or not str(value).strip()):
+                return jsonify(error=f"{column['label']} is required"), 400
+            if column["type"] == "select" and value and value not in column["options"]:
+                return jsonify(error=f"Choose a valid option for {column['label']}"), 400
         try:
             batches = expand_batch(batch)
         except ValueError as exc:
@@ -400,6 +658,14 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
                 except ValueError:
                     return jsonify(error="Sample date must use YYYY-MM-DD"), 400
             updates.append((column, json.dumps(value or {}) if column == "custom_fields" else str(value)[:4000]))
+        if "custom_fields" in payload:
+            configured_columns = json.loads(setting("workflow_custom_columns", "[]"))
+            for column in configured_columns:
+                value = payload["custom_fields"].get(column["key"], "")
+                if column["required"] and (value is None or value is False or not str(value).strip()):
+                    return jsonify(error=f"{column['label']} is required"), 400
+                if column["type"] == "select" and value and value not in column["options"]:
+                    return jsonify(error=f"Choose a valid option for {column['label']}"), 400
         if not updates:
             return jsonify(error="No editable fields supplied"), 400
         current = db().execute("SELECT id FROM samples WHERE id=? AND deleted_at IS NULL", (sample_id,)).fetchone()
@@ -429,13 +695,43 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
             return jsonify(error="Unknown or disabled workflow status"), 400
         if status in {"OOS", "Awaiting"} and not comment:
             return jsonify(error="A comment is required for OOS and Awaiting"), 400
-        sample = db().execute("SELECT id FROM samples WHERE id=? AND deleted_at IS NULL", (sample_id,)).fetchone()
+        sample = db().execute(
+            "SELECT id,status,assignee_id FROM samples WHERE id=? AND deleted_at IS NULL", (sample_id,)
+        ).fetchone()
         if not sample:
             return jsonify(error="Sample not found"), 404
+        transitions = json.loads(setting("workflow_transitions", "[]"))
+        action = None
+        if transitions:
+            try:
+                transition_id = int(payload.get("transition_id"))
+            except (TypeError, ValueError):
+                transition_id = None
+            action = next((item for item in transitions if item["id"] == transition_id), None)
+            if not action or action["to_status"] != status or action["from_status"] not in {"*", sample["status"]}:
+                return jsonify(error="Choose a configured action for the sample's current status"), 400
+            if not allowed(action["permission"]):
+                return jsonify(error="Permission denied", permission=action["permission"]), 403
+            if action["requires_comment"] and not comment:
+                return jsonify(error="This workflow action requires a comment"), 400
+            if action["requires_assignee"] and not sample["assignee_id"]:
+                return jsonify(error="Assign the sample to an analyst before this action"), 400
+            if action["requires_coa"] and not db().execute(
+                "SELECT 1 FROM attachments WHERE sample_id=? AND kind='coa' LIMIT 1", (sample_id,)
+            ).fetchone():
+                return jsonify(error="Attach a COA before this action"), 400
+        details = {"status": status, "comment": comment}
+        if action:
+            details["action"] = action["label"]
+            user = current_user()
+            if action["records_reviewer"]:
+                details["reviewer"] = user["display_name"]
+            if action["records_approver"]:
+                details["approver"] = user["display_name"]
         with transaction(db()):
             db().execute("UPDATE samples SET status=?,updated_at=? WHERE id=?", (status, utc_now(), sample_id))
-            history(db(), sample_id, "Status changed", {"status": status, "comment": comment})
-            audit("sample_status_changed", "sample", sample_id, {"status": status, "comment": comment})
+            history(db(), sample_id, action["label"] if action else "Status changed", details)
+            audit("sample_status_changed", "sample", sample_id, details)
             changed()
         return jsonify(ok=True)
 
@@ -453,12 +749,42 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
             return jsonify(error="Permission denied"), 403
         if action == "status" and not allowed("samples.status"):
             return jsonify(error="Permission denied"), 403
+        bulk_status_actions = {}
         if action == "status":
             status = str(payload.get("status", ""))
             if not db().execute("SELECT 1 FROM workflow_statuses WHERE name=? AND enabled=1", (status,)).fetchone():
                 return jsonify(error="Unknown workflow status"), 400
-            if status in {"OOS", "Awaiting"} and not str(payload.get("comment", "")).strip():
+            comment = str(payload.get("comment", "")).strip()
+            if status in {"OOS", "Awaiting"} and not comment:
                 return jsonify(error="A comment is required for OOS and Awaiting"), 400
+            transitions = json.loads(setting("workflow_transitions", "[]"))
+            if transitions:
+                placeholders = ",".join("?" for _ in ids)
+                sample_rows = db().execute(
+                    f"SELECT id,status,assignee_id FROM samples WHERE id IN ({placeholders}) AND deleted_at IS NULL",
+                    ids,
+                ).fetchall()
+                if len(sample_rows) != len(ids):
+                    return jsonify(error="One or more selected samples no longer exist"), 404
+                for sample in sample_rows:
+                    candidates = [
+                        item for item in transitions
+                        if item["to_status"] == status and item["from_status"] in {"*", sample["status"]}
+                    ]
+                    transition = candidates[0] if candidates else None
+                    if not transition:
+                        return jsonify(error=f"No configured action moves a selected sample from {sample['status']} to {status}"), 400
+                    if not allowed(transition["permission"]):
+                        return jsonify(error="Permission denied", permission=transition["permission"]), 403
+                    if transition["requires_comment"] and not comment:
+                        return jsonify(error=f"'{transition['label']}' requires a comment"), 400
+                    if transition["requires_assignee"] and not sample["assignee_id"]:
+                        return jsonify(error=f"Assign sample {sample['id']} before '{transition['label']}'"), 400
+                    if transition["requires_coa"] and not db().execute(
+                        "SELECT 1 FROM attachments WHERE sample_id=? AND kind='coa' LIMIT 1", (sample["id"],)
+                    ).fetchone():
+                        return jsonify(error=f"Attach a COA to sample {sample['id']} before '{transition['label']}'"), 400
+                    bulk_status_actions[sample["id"]] = transition
         if action == "delete" and not allowed("samples.delete"):
             return jsonify(error="Permission denied"), 403
         assignee_id = payload.get("assignee_id")
@@ -481,8 +807,16 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
                     history(db(), sample_id, "Analyst assigned", {"assignee_id": user_id})
                 elif action == "status" and allowed("samples.status"):
                     status = str(payload.get("status", ""))
+                    transition = bulk_status_actions.get(sample_id)
+                    details = {"status": status, "comment": str(payload.get("comment", ""))[:4000]}
+                    if transition:
+                        details["action"] = transition["label"]
+                        if transition["records_reviewer"]:
+                            details["reviewer"] = current_user()["display_name"]
+                        if transition["records_approver"]:
+                            details["approver"] = current_user()["display_name"]
                     db().execute("UPDATE samples SET status=?,updated_at=? WHERE id=? AND deleted_at IS NULL", (status, utc_now(), sample_id))
-                    history(db(), sample_id, "Status changed", {"status": status, "comment": str(payload.get("comment", ""))[:4000]})
+                    history(db(), sample_id, transition["label"] if transition else "Status changed", details)
                 elif action == "delete":
                     db().execute("UPDATE samples SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", (utc_now(), utc_now(), sample_id))
                     history(db(), sample_id, "Moved to recycle bin", {})
@@ -610,6 +944,24 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
             return jsonify(error="File not found"), 404
         return send_from_directory(Path(current_app.config["UPLOADS"]) / row["kind"], row["stored_name"], download_name=row["filename"], as_attachment=True)
 
+    @app.get("/api/files/preview/<int:file_id>")
+    @require("files.download")
+    def preview_sample_file(file_id):
+        row = db().execute("SELECT * FROM attachments WHERE id=?", (file_id,)).fetchone()
+        if not row:
+            return jsonify(error="File not found"), 404
+        path = Path(current_app.config["UPLOADS"]) / row["kind"] / row["stored_name"]
+        if row["kind"] == "chart" and Path(row["filename"]).suffix.lower() == ".pdf":
+            return send_file(path, mimetype="application/pdf", download_name=row["filename"], as_attachment=False)
+        if row["kind"] != "coa":
+            return jsonify(error="Preview is not available for this attachment"), 415
+        try:
+            preview = spreadsheet_preview(path)
+        except (ValueError, zipfile.BadZipFile, ET.ParseError, KeyError, OSError) as exc:
+            message = str(exc) if isinstance(exc, ValueError) else "This is not a valid Excel workbook"
+            return jsonify(error=message), 415
+        return jsonify(filename=row["filename"], preview_type="table", **preview)
+
     @app.delete("/api/files/<int:file_id>")
     @require("files.delete")
     def delete_sample_file(file_id):
@@ -630,10 +982,15 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
     @app.get("/api/validation/products")
     @require("validation.view")
     def validation_products():
+        search = request.args.get("q", "")[:120]
         rows = db().execute(
             """SELECT p.*,count(f.id) AS file_count FROM validation_products p
                LEFT JOIN validation_files f ON f.product_id=p.id
-               GROUP BY p.id ORDER BY p.name COLLATE NOCASE"""
+               WHERE (?='' OR p.name LIKE ? OR EXISTS (
+                 SELECT 1 FROM validation_files vf WHERE vf.product_id=p.id AND vf.filename LIKE ?
+               ))
+               GROUP BY p.id ORDER BY p.name COLLATE NOCASE""",
+            (search, f"%{search}%", f"%{search}%"),
         ).fetchall()
         return jsonify(items=[dict(r) for r in rows])
 
@@ -728,6 +1085,22 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
         if not row:
             return jsonify(error="File not found"), 404
         return send_from_directory(Path(current_app.config["UPLOADS"]) / "validation", row["stored_name"], download_name=row["filename"], as_attachment=True)
+
+    @app.get("/api/validation/files/<int:file_id>/preview")
+    @require("validation.download")
+    def preview_validation_file(file_id):
+        row = db().execute("SELECT * FROM validation_files WHERE id=?", (file_id,)).fetchone()
+        if not row:
+            return jsonify(error="File not found"), 404
+        path = Path(current_app.config["UPLOADS"]) / "validation" / row["stored_name"]
+        if Path(row["filename"]).suffix.lower() == ".pdf":
+            return send_file(path, mimetype="application/pdf", download_name=row["filename"], as_attachment=False)
+        try:
+            preview = spreadsheet_preview(path)
+        except (ValueError, zipfile.BadZipFile, ET.ParseError, KeyError, OSError) as exc:
+            message = str(exc) if isinstance(exc, ValueError) else "This is not a valid Excel workbook"
+            return jsonify(error=message), 415
+        return jsonify(filename=row["filename"], preview_type="table", **preview)
 
     @app.put("/api/validation/files/<int:file_id>")
     @require("validation.replace")
@@ -952,7 +1325,7 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
             from reportlab.lib import colors
             from reportlab.lib.pagesizes import A4, landscape, portrait, LETTER, legal
             from reportlab.lib.styles import getSampleStyleSheet
-            from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+            from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as ReportImage
             buffer = io.BytesIO()
             template = None
             if payload.get("template_id"):
@@ -964,9 +1337,6 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
             styles = getSampleStyleSheet()
             title = str(config.get("title") or "Finished Product Workflow Report")[:160]
             story = []
-            if config.get("header"):
-                story.extend([Paragraph(html.escape(str(config["header"])[:300]), styles["Normal"]), Spacer(1, 5)])
-                story.extend([Paragraph(html.escape(title), styles["Title"]), Spacer(1, 12)])
             available = {
                 "product": "Product", "batch": "Batch", "sample_date": "Date",
                 "sample_time": "Time", "stage": "Stage", "sample_type": "Sample type",
@@ -975,6 +1345,15 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
             columns = [c for c in config.get("columns", available) if c in available]
             if not columns:
                 columns = list(available)
+            logo_filename = setting("logo_file")
+            logo_path = Path(current_app.config["UPLOADS"]) / "branding" / logo_filename
+            if config.get("include_logo", True) and logo_filename and logo_path.is_file():
+                logo = ReportImage(str(logo_path), width=110, height=46, kind="proportional")
+                logo.hAlign = "LEFT"
+                story.extend([logo, Spacer(1, 8)])
+            story.extend([Paragraph(html.escape(title), styles["Title"]), Spacer(1, 12)])
+            if config.get("header"):
+                story.extend([Paragraph(html.escape(str(config["header"])[:300]), styles["Normal"]), Spacer(1, 5)])
             data = [[available[c] for c in columns]]
             data.extend([[str(r[c])[:160] for c in columns] for r in rows])
             table = Table(data, repeatRows=1)
@@ -1010,11 +1389,24 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
     def audit_log():
         page = max(1, min(int(request.args.get("page", 1)), 100000))
         search = request.args.get("q", "")[:120]
+        action = request.args.get("action", "")[:100]
+        entity = request.args.get("entity", "")[:100]
+        actor = request.args.get("actor", "")[:100]
+        date_from = request.args.get("from", "")[:10]
+        date_to = request.args.get("to", "")[:10]
         rows = db().execute(
             """SELECT a.*,u.display_name FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id
                WHERE (?='' OR a.action LIKE ? OR a.entity LIKE ? OR a.details LIKE ? OR u.display_name LIKE ?)
+                 AND (?='' OR a.action LIKE ?) AND (?='' OR a.entity LIKE ?)
+                 AND (?='' OR u.display_name LIKE ?)
+                 AND (?='' OR substr(a.created_at,1,10)>=?)
+                 AND (?='' OR substr(a.created_at,1,10)<=?)
                ORDER BY a.id DESC LIMIT 200 OFFSET ?""",
-            (search, f"%{search}%", f"%{search}%", f"%{search}%", f"%{search}%", (page - 1) * 200),
+            (
+                search, f"%{search}%", f"%{search}%", f"%{search}%", f"%{search}%",
+                action, f"%{action}%", entity, f"%{entity}%", actor, f"%{actor}%",
+                date_from, date_from, date_to, date_to, (page - 1) * 200,
+            ),
         ).fetchall()
         return jsonify(items=[dict(r) | {"details": json.loads(r["details"])} for r in rows], page=page,
                        audit_enabled=setting("audit_enabled", "1") == "1")
@@ -1166,6 +1558,118 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
         rows = db().execute("SELECT * FROM workflow_statuses ORDER BY sort_order,name").fetchall()
         return jsonify(items=[dict(r) for r in rows])
 
+    @app.get("/api/admin/workflow/config")
+    @require("workflow.manage")
+    def get_workflow_config():
+        return jsonify(config={
+            "stages": json.loads(setting("workflow_stages", '["Finished product"]')),
+            "sample_types": json.loads(setting("workflow_sample_types", "[]")),
+            "subtypes": json.loads(setting("workflow_subtypes", "{}")),
+            "custom_columns": json.loads(setting("workflow_custom_columns", "[]")),
+            "transitions": json.loads(setting("workflow_transitions", "[]")),
+        })
+
+    @app.put("/api/admin/workflow/config")
+    @require("workflow.manage")
+    def update_workflow_config():
+        payload = request.get_json(silent=True) or {}
+
+        def names(value, label, maximum=80):
+            if not isinstance(value, list):
+                raise ValueError(f"{label} must be a list")
+            result = []
+            for item in value:
+                name = str(item).strip()
+                if not name or len(name) > maximum:
+                    raise ValueError(f"Each {label.lower()} entry must be 1-{maximum} characters")
+                if name.casefold() in {entry.casefold() for entry in result}:
+                    raise ValueError(f"{label} entries must be unique")
+                result.append(name)
+            return result
+
+        try:
+            stages = names(payload.get("stages"), "Stages")
+            sample_types = names(payload.get("sample_types"), "Sample types")
+            subtypes = payload.get("subtypes", {})
+            if not isinstance(subtypes, dict) or set(subtypes) - set(sample_types):
+                raise ValueError("Subtypes must be grouped under configured sample types")
+            subtypes = {name: names(values, f"{name} subtypes") for name, values in subtypes.items()}
+            columns = payload.get("custom_columns")
+            if not isinstance(columns, list) or len(columns) > 100:
+                raise ValueError("Custom columns must be a list of no more than 100 entries")
+            normalized_columns = []
+            seen_keys = set()
+            reserved = BASE_SAMPLE_COLUMNS | {"id", "creator_id", "assignee_id", "custom_fields"}
+            for column in columns:
+                if not isinstance(column, dict):
+                    raise ValueError("Each custom column must be an object")
+                key = str(column.get("key", "")).strip()
+                label = str(column.get("label", "")).strip()
+                field_type = str(column.get("type", "text")).strip()
+                if (not key or len(key) > 60 or not key.replace("_", "").isalnum()
+                        or not (key[0].isalpha() or key[0] == "_") or key in reserved):
+                    raise ValueError("Custom column keys must be unique identifiers and cannot use reserved names")
+                if key.casefold() in seen_keys:
+                    raise ValueError("Custom column keys must be unique")
+                if not label or len(label) > 100 or field_type not in {"text", "number", "date", "select", "checkbox"}:
+                    raise ValueError("Each custom column needs a label and a supported field type")
+                options = names(column.get("options", []), "Column options", 100) if field_type == "select" else []
+                if field_type == "select" and not options:
+                    raise ValueError(f"Select column '{label}' needs at least one option")
+                normalized_columns.append({
+                    "key": key, "label": label, "type": field_type, "options": options,
+                    "show_in_table": bool(column.get("show_in_table", True)),
+                    "required": bool(column.get("required", False)),
+                })
+                seen_keys.add(key.casefold())
+
+            transitions = payload.get("transitions")
+            if not isinstance(transitions, list) or len(transitions) > 300:
+                raise ValueError("Workflow actions must be a list of no more than 300 entries")
+            status_rows = {row["name"]: bool(row["enabled"]) for row in db().execute("SELECT name,enabled FROM workflow_statuses")}
+            status_names = set(status_rows)
+            normalized_transitions = []
+            allowed_permissions = {"samples.status", "samples.assign", "samples.edit", "samples.view"}
+            for transition in transitions:
+                if not isinstance(transition, dict):
+                    raise ValueError("Each workflow action must be an object")
+                source = str(transition.get("from_status", "")).strip()
+                target = str(transition.get("to_status", "")).strip()
+                label = str(transition.get("label", "")).strip()
+                permission = str(transition.get("permission", "samples.status")).strip()
+                if source != "*" and source not in status_names:
+                    raise ValueError(f"Unknown source status for workflow action '{label}'")
+                if (target not in status_names or not status_rows.get(target) or not label
+                        or len(label) > 100 or permission not in allowed_permissions):
+                    raise ValueError("Each workflow action needs valid statuses, a label, and a supported permission")
+                normalized_transitions.append({
+                    "id": len(normalized_transitions) + 1,
+                    "from_status": source, "to_status": target, "label": label, "permission": permission,
+                    **{flag: bool(transition.get(flag, False)) for flag in (
+                        "requires_comment", "requires_assignee", "requires_coa",
+                        "records_reviewer", "records_approver",
+                    )},
+                })
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+
+        values = {
+            "workflow_stages": stages,
+            "workflow_sample_types": sample_types,
+            "workflow_subtypes": subtypes,
+            "workflow_custom_columns": normalized_columns,
+            "workflow_transitions": normalized_transitions,
+        }
+        with transaction(db()):
+            for key, value in values.items():
+                db().execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
+            audit("workflow_configuration_updated", "workflow", "configuration")
+            changed()
+        return jsonify(ok=True, config=values)
+
     @app.put("/api/admin/workflow/<path:name>")
     @require("workflow.manage")
     def update_workflow(name):
@@ -1208,13 +1712,71 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
         rows = db().execute("SELECT key,value FROM settings WHERE key NOT IN ('revision','audit_enabled','automatic_backup_last')").fetchall()
         return jsonify(settings={r["key"]: r["value"] for r in rows} | {"audit_enabled": setting("audit_enabled", "1") == "1", "chat_enabled": setting("chat_enabled", "1") == "1"})
 
+    @app.get("/api/admin/appearance")
+    @require("settings.manage")
+    def get_appearance():
+        return jsonify(
+            logo_available=bool(setting("logo_file")),
+            background_available=bool(setting("background_file")),
+        )
+
+    @app.post("/api/admin/appearance")
+    @require("settings.manage")
+    def update_appearance():
+        updates = {}
+        saved = []
+        specifications = {
+            "logo": ("logo_file", "logo_", {"JPEG", "PNG"}),
+            "background": ("background_file", "background_", {"JPEG", "PNG", "WEBP"}),
+        }
+        try:
+            for kind, (key, prefix, formats) in specifications.items():
+                upload = request.files.get(kind)
+                if upload and upload.filename:
+                    filename = store_image(upload, "branding", prefix, formats)
+                    updates[key] = filename
+                    saved.append(filename)
+                elif request.form.get(f"remove_{kind}") == "1":
+                    updates[key] = ""
+        except ValueError as exc:
+            for filename in saved:
+                try:
+                    (Path(current_app.config["UPLOADS"]) / "branding" / filename).unlink(missing_ok=True)
+                except OSError:
+                    app.logger.exception("Unable to remove rejected branding upload %s", filename)
+            return jsonify(error=str(exc)), 400
+
+        old_files = []
+        with transaction(db()):
+            for key, filename in updates.items():
+                old = setting(key)
+                if old and old != filename:
+                    old_files.append(old)
+                db().execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, filename),
+                )
+            if updates:
+                audit("appearance_updated", "settings", "branding", {"assets": sorted(updates)})
+                changed()
+        for filename in old_files:
+            try:
+                (Path(current_app.config["UPLOADS"]) / "branding" / filename).unlink(missing_ok=True)
+            except OSError:
+                app.logger.exception("Unable to remove replaced branding image %s", filename)
+        return jsonify(ok=True, logo_available=bool(setting("logo_file")),
+                       background_available=bool(setting("background_file")))
+
     @app.put("/api/admin/settings")
     @require("settings.manage")
     def update_settings():
         payload = request.get_json(silent=True) or {}
         if "copyright" in payload:
             return jsonify(error="Copyright notice is fixed and cannot be changed"), 403
-        allowed_keys = {"app_name", "backup_interval_hours", "backup_retention", "chat_enabled"}
+        allowed_keys = {
+            "app_name", "backup_interval_hours", "backup_retention", "chat_enabled",
+            "backup_period_unit", "backup_period_value",
+        }
         normalized = {}
         if "app_name" in payload:
             app_name = str(payload["app_name"]).strip()
@@ -1228,6 +1790,21 @@ def create_app(database_path: str | Path, data_path: str | Path | None = None) -
                 return jsonify(error="Backup interval must be a number"), 400
             if not 0 <= interval <= 8760:
                 return jsonify(error="Backup interval must be between 0 and 8760 hours"), 400
+            normalized["backup_interval_hours"] = str(interval)
+        if "backup_period_value" in payload or "backup_period_unit" in payload:
+            units = {"hours": 1, "days": 24, "weeks": 168, "months": 720, "years": 8760}
+            unit = str(payload.get("backup_period_unit", setting("backup_period_unit", "hours")))
+            try:
+                period_value = float(payload.get("backup_period_value", setting("backup_period_value", "24")))
+            except (TypeError, ValueError):
+                return jsonify(error="Backup period must be a number"), 400
+            if unit not in units or period_value < 0:
+                return jsonify(error="Choose a valid backup period and a non-negative value"), 400
+            interval = period_value * units[unit]
+            if interval > 8760:
+                return jsonify(error="Automatic backup period cannot exceed one year"), 400
+            normalized["backup_period_unit"] = unit
+            normalized["backup_period_value"] = str(period_value)
             normalized["backup_interval_hours"] = str(interval)
         if "backup_retention" in payload:
             try:

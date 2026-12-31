@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "Finished Product Workflow Studio"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.2.0"
 COPYRIGHT_NOTICE = "© Abdo - All rights reserved."
 LICENSE_NOTICE = "Proprietary software. Use, copying, or distribution without permission is prohibited."
 
